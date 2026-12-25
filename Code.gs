@@ -46,6 +46,8 @@ const ENDPOINT_CATALOG = [
   /^\/v1\/prices\/all\/health$/,
   /^\/v1\/diesel-prices$/,
   /^\/v1\/futures\/(ice-brent|ice-wti|ice-gasoil|natural-gas|eua-carbon)(\/(historical|ohlc|intraday|spreads|curve|spread-history))?$/,
+  // Settlement curves: the API has only these two routes for each family.
+  /^\/v1\/futures\/(nbp-gas|irish-power)(\/historical)?$/,
   /^\/v1\/commodities$/,
   /^\/v1\/commodities\/categories$/,
   /^\/v1\/commodities\/[A-Za-z0-9_.-]+$/
@@ -1266,6 +1268,21 @@ function futuresToTable_(payload) {
       }))
     );
   }
+  // UK NBP gas and Irish power: keep the unit on every row (NBP is in pence).
+  if (Array.isArray(payload.settlements)) {
+    return arrayToTable_(
+      payload.settlements.map((entry) =>
+        Object.assign({ contract: payload.contract }, entry, { unit: payload.unit })
+      )
+    );
+  }
+  if (payload.trade_date && Array.isArray(payload.contracts)) {
+    return arrayToTable_(
+      payload.contracts.map((entry) =>
+        Object.assign({ trade_date: payload.trade_date }, entry, { unit: payload.unit })
+      )
+    );
+  }
   if (Array.isArray(payload.spreads)) {
     return flattenNestedContracts_(payload.spreads, 'daily_data', [
       'front_contract',
@@ -1293,6 +1310,7 @@ function responseToTable_(payload) {
     payload &&
     typeof payload === 'object' &&
     (Array.isArray(payload.contracts) ||
+      Array.isArray(payload.settlements) ||
       Array.isArray(payload.spreads) ||
       Array.isArray(payload.spread_data))
   ) {

@@ -1755,3 +1755,60 @@ test("user info does not infer a quota window from legacy monthly fields", () =>
   assert.equal(info.used, null);
   assert.equal(info.window, null);
 });
+
+test("OILPRICE_GET renders UK NBP gas and Irish power settlement curves with units", () => {
+  const curve = createHarness();
+  configure(curve);
+  curve.queue(
+    200,
+    JSON.stringify({
+      currency: "GBp",
+      unit: "pence per therm",
+      trade_date: "2026-12-23",
+      contracts: [
+        { contract: "2027-Q1", period: "quarter", settlement: 161.73, derived: true },
+      ],
+    }),
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(curve.context.OILPRICE_GET("/v1/futures/nbp-gas", ""))),
+    [
+      ["trade_date", "contract", "period", "settlement", "derived", "unit"],
+      ["2026-12-23", "2027-Q1", "quarter", 161.73, true, "pence per therm"],
+    ],
+  );
+
+  const history = createHarness();
+  configure(history);
+  history.queue(
+    200,
+    JSON.stringify({
+      unit: "EUR per MWh",
+      contract: "2027-Q1",
+      settlements: [{ trade_date: "2026-12-23", settlement: 138.2 }],
+    }),
+  );
+  assert.deepEqual(
+    JSON.parse(
+      JSON.stringify(
+        history.context.OILPRICE_GET(
+          "/v1/futures/irish-power/historical",
+          "contract=2027-Q1",
+        ),
+      ),
+    ),
+    [
+      ["contract", "trade_date", "settlement", "unit"],
+      ["2027-Q1", "2026-12-23", 138.2, "EUR per MWh"],
+    ],
+  );
+});
+
+test("OILPRICE_GET rejects routes the settlement curves do not have", () => {
+  for (const path of ["/v1/futures/nbp-gas/curve", "/v1/futures/irish-power/ohlc"]) {
+    const harness = createHarness();
+    configure(harness);
+    harness.context.OILPRICE_GET(path, "");
+    assert.equal(harness.requests.length, 0, path);
+  }
+});

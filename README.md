@@ -33,7 +33,13 @@ Examples:
 =OILPRICE_PRICE("WTI_USD")
 =OILPRICE_INFO("WTI_USD")
 =OILPRICE_GET("/v1/prices/latest", "by_code=WTI_USD")
+=OILPRICE_GET("/v1/futures/nbp-gas", "date=2026-12-23")
+=OILPRICE_GET("/v1/futures/irish-power/historical", "contract=2027-Q1")
 ```
+
+UK NBP gas is in pence per therm; its quarters, seasons and years are averages
+derived from the monthly contracts. Irish power is in EUR per MWh and is thinly
+traded, so a settlement may be an exchange estimate.
 
 The original `OILPRICE(code)` formula remains supported for existing sheets.
 

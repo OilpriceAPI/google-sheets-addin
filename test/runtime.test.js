@@ -1036,11 +1036,25 @@ test("custom-function endpoint families read through document-scoped caches", ()
   configure(futures);
   futures.queue(
     200,
-    JSON.stringify({ data: { contracts: [{ month: "2026-09", price: 84.2, change: 0.4 }] } }),
+    JSON.stringify({
+      contracts: [
+        {
+          code: "BRENT_FUTURES_2026_09",
+          contract_month: "2026-09",
+          last_price: 84.2,
+          is_front_month: true,
+          change_percent: 0.4,
+        },
+      ],
+    }),
   );
   assert.equal(futures.context.FUTURES_PRICE("BZ"), 84.2);
   assert.equal(futures.context.FUTURES_PRICE("BZ"), 84.2);
   assert.equal(futures.requests.length, 1);
+  assert.equal(
+    futures.requests[0].url,
+    "https://api.oilpriceapi.com/v1/futures/ice-brent",
+  );
 
   const rigs = createHarness();
   configure(rigs);
@@ -1754,4 +1768,108 @@ test("user info does not infer a quota window from legacy monthly fields", () =>
   assert.equal(info.limit, null);
   assert.equal(info.used, null);
   assert.equal(info.window, null);
+});
+
+test("FUTURES_PRICE and FUTURES_CURVE call published family routes and parse live response shapes (#60)", () => {
+  const cases = [
+    ["BZ", "ice-brent"],
+    ["ice-brent", "ice-brent"],
+    ["CL", "ice-wti"],
+    ["LGO", "ice-gasoil"],
+    ["NG", "natural-gas"],
+    ["EUA", "eua-carbon"],
+    ["UKA", "uk-carbon"],
+    ["TTF", "ttf-gas"],
+    ["JKM", "lng-jkm"],
+    ["GC", "gold"],
+  ];
+
+  for (const [input, family] of cases) {
+    const priceHarness = createHarness();
+    configure(priceHarness);
+    priceHarness.queue(
+      200,
+      JSON.stringify({
+        commodity: `${family.toUpperCase()}_FUTURES`,
+        contracts: [
+          {
+            code: "FRONT_OLDER",
+            contract_month: "2026-08",
+            last_price: 80.1,
+            is_front_month: false,
+          },
+          {
+            code: "FRONT_ACTIVE",
+            contract_month: "2026-09",
+            last_price: 82.75,
+            is_front_month: true,
+            change_percent: 1.25,
+          },
+        ],
+      }),
+    );
+
+    assert.equal(priceHarness.context.FUTURES_PRICE(input), 82.75, input);
+    assert.equal(priceHarness.requests.length, 1, input);
+    const pricePath = new URL(priceHarness.requests[0].url).pathname;
+    assert.equal(pricePath, `/v1/futures/${family}`);
+    // Confirm the generated path matches the published ENDPOINT_CATALOG spec
+    assert.equal(
+      priceHarness.context.normalizeApiPath_(pricePath),
+      pricePath,
+      `${pricePath} must match ENDPOINT_CATALOG`,
+    );
+
+    const curveHarness = createHarness();
+    configure(curveHarness);
+    curveHarness.queue(
+      200,
+      JSON.stringify({
+        analysis_date: "2026-12-30",
+        curve_type: "contango",
+        total_contracts: 2,
+        contracts: [
+          {
+            contract_month: "2027-02",
+            contract_code: "BRENT_FUTURES_2027_02",
+            settlement_price: 73.45,
+            settlement_basis: "exchange_settlement",
+          },
+          {
+            contract_month: "2027-03",
+            contract_code: "BRENT_FUTURES_2027_03",
+            settlement_price: 74.1,
+            settlement_basis: "close_fallback",
+            change_percent: -0.35,
+          },
+        ],
+      }),
+    );
+
+    const table = JSON.parse(JSON.stringify(curveHarness.context.FUTURES_CURVE(input)));
+    assert.deepEqual(table, [
+      ["Month", "Price", "Change"],
+      ["2027-02", 73.45, ""],
+      ["2027-03", 74.1, -0.35],
+    ]);
+    assert.equal(curveHarness.requests.length, 1, input);
+    const curvePath = new URL(curveHarness.requests[0].url).pathname;
+    assert.equal(curvePath, `/v1/futures/${family}/curve`);
+    assert.equal(
+      curveHarness.context.normalizeApiPath_(curvePath),
+      curvePath,
+      `${curvePath} must match ENDPOINT_CATALOG`,
+    );
+  }
+});
+
+test("FUTURES_PRICE and FUTURES_CURVE reject unknown contract codes without calling nonexistent routes", () => {
+  const harness = createHarness();
+  configure(harness);
+  const priceErr = harness.context.FUTURES_PRICE("UNKNOWN_XYZ");
+  const curveErr = harness.context.FUTURES_CURVE("UNKNOWN_XYZ");
+  assert.match(priceErr, /^#INVALID_ARGUMENT:.*Unsupported futures contract/i);
+  assert.equal(curveErr[0][0], "#INVALID_ARGUMENT");
+  assert.match(curveErr[0][1], /Unsupported futures contract/i);
+  assert.equal(harness.requests.length, 0);
 });

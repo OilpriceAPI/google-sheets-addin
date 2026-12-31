@@ -45,7 +45,8 @@ const ENDPOINT_CATALOG = [
   /^\/v1\/prices\/all$/,
   /^\/v1\/prices\/all\/health$/,
   /^\/v1\/diesel-prices$/,
-  /^\/v1\/futures\/(ice-brent|ice-wti|ice-gasoil|natural-gas|eua-carbon)(\/(historical|ohlc|intraday|spreads|curve|spread-history))?$/,
+  /^\/v1\/futures\/(ice-brent|ice-wti|ice-gasoil|natural-gas|eua-carbon|ttf-gas|lng-jkm|gold)(\/(historical|ohlc|intraday|spreads|curve|spread-history))?$/,
+  /^\/v1\/futures\/uk-carbon(\/(historical|curve))?$/,
   /^\/v1\/commodities$/,
   /^\/v1\/commodities\/categories$/,
   /^\/v1\/commodities\/[A-Za-z0-9_.-]+$/
@@ -1753,26 +1754,128 @@ function BUNKER_PORT_PRICES(port) {
   }
 }
 
+const FUTURES_FAMILY_MAP = {
+  BZ: 'ice-brent',
+  B: 'ice-brent',
+  BRENT: 'ice-brent',
+  'ICE-BRENT': 'ice-brent',
+  ICE_BRENT: 'ice-brent',
+  BRENT_FUTURES: 'ice-brent',
+  CL: 'ice-wti',
+  WTI: 'ice-wti',
+  'ICE-WTI': 'ice-wti',
+  ICE_WTI: 'ice-wti',
+  WTI_FUTURES: 'ice-wti',
+  LGO: 'ice-gasoil',
+  GO: 'ice-gasoil',
+  GASOIL: 'ice-gasoil',
+  'ICE-GASOIL': 'ice-gasoil',
+  ICE_GASOIL: 'ice-gasoil',
+  GASOIL_FUTURES: 'ice-gasoil',
+  NG: 'natural-gas',
+  NATGAS: 'natural-gas',
+  'NATURAL-GAS': 'natural-gas',
+  NATURAL_GAS: 'natural-gas',
+  NATGAS_FUTURES: 'natural-gas',
+  EUA: 'eua-carbon',
+  CFI2Z: 'eua-carbon',
+  CARBON: 'eua-carbon',
+  'EUA-CARBON': 'eua-carbon',
+  EUA_CARBON: 'eua-carbon',
+  'EU-CARBON': 'eua-carbon',
+  EU_CARBON_FUTURES: 'eua-carbon',
+  UKA: 'uk-carbon',
+  'UK-CARBON': 'uk-carbon',
+  UK_CARBON: 'uk-carbon',
+  'UKA-CARBON': 'uk-carbon',
+  'UKETS-CARBON': 'uk-carbon',
+  UKA_FUTURES: 'uk-carbon',
+  TTF: 'ttf-gas',
+  'TTF-GAS': 'ttf-gas',
+  TTF_GAS: 'ttf-gas',
+  TTF_FUTURES: 'ttf-gas',
+  JKM: 'lng-jkm',
+  'LNG-JKM': 'lng-jkm',
+  LNG_JKM: 'lng-jkm',
+  'JKM-LNG': 'lng-jkm',
+  JKM_FUTURES: 'lng-jkm',
+  GC: 'gold',
+  GOLD: 'gold',
+  GOLD_FUTURES: 'gold'
+};
+
+function resolveFuturesFamily_(contract) {
+  const raw = String(contract === undefined || contract === null ? '' : contract).trim();
+  if (!raw) throw makeError_('INVALID_ARGUMENT', 'Contract code is required.');
+  const normalized = raw.toUpperCase().replace(/\s+/g, '-');
+  const family = FUTURES_FAMILY_MAP[normalized];
+  if (!family) {
+    throw makeError_(
+      'INVALID_ARGUMENT',
+      `Unsupported futures contract "${raw}". Use a supported code such as BZ (ice-brent), CL (ice-wti), LGO (ice-gasoil), NG (natural-gas), EUA (eua-carbon), UKA (uk-carbon), TTF (ttf-gas), JKM (lng-jkm), or GC (gold).`
+    );
+  }
+  return family;
+}
+
+function extractFuturesContracts_(body, subject) {
+  const records = body && Array.isArray(body.contracts)
+    ? body.contracts
+    : body && body.data && Array.isArray(body.data.contracts)
+      ? body.data.contracts
+      : null;
+  if (!Array.isArray(records) || records.length === 0 || records.some((item) => !item || typeof item !== 'object')) {
+    throw makeError_('INVALID_RESPONSE', `OilPriceAPI returned no usable ${subject} in a successful response.`);
+  }
+  return records;
+}
+
+function firstFiniteNumber_(candidates) {
+  for (let i = 0; i < candidates.length; i += 1) {
+    const candidate = candidates[i];
+    if (candidate === undefined || candidate === null || candidate === '') continue;
+    const numeric = Number(candidate);
+    if (Number.isFinite(numeric)) return numeric;
+  }
+  return NaN;
+}
+
 function validateFutureContract_(record, subject) {
-  const price = Number(record.price);
-  if (!Number.isFinite(price)) throw new Error(`${subject} is missing a finite price.`);
+  const price = firstFiniteNumber_([
+    record.last_price,
+    record.settlement_price,
+    record.settlement,
+    record.close,
+    record.price
+  ]);
+  if (!Number.isFinite(price)) throw makeError_('INVALID_RESPONSE', `${subject} is missing a finite price.`);
+  const month = typeof record.contract_month === 'string' && record.contract_month
+    ? record.contract_month
+    : typeof record.month === 'string' && record.month
+      ? record.month
+      : typeof record.code === 'string'
+        ? record.code
+        : '';
+  const change = firstFiniteNumber_([record.change, record.change_percent]);
   return {
-    month: typeof record.month === 'string' ? record.month : '',
+    month,
     price,
-    change: Number.isFinite(Number(record.change)) ? Number(record.change) : ''
+    change: Number.isFinite(change) ? change : ''
   };
 }
 
 /** @customfunction */
 function FUTURES_PRICE(contract) {
   try {
-    const code = normalizeCode_(contract, 'Contract code');
-    const cacheKey = `futures_price_${code}`;
+    const family = resolveFuturesFamily_(contract);
+    const cacheKey = `futures_price_${family}`;
     const cached = getCachedValue_(cacheKey, CACHE_TTL_SECONDS.futures, 'document');
     if (cached !== null) return cached;
     return withCacheMissLock_(cacheKey, CACHE_TTL_SECONDS.futures, () => {
-      const body = requestJson_(`/futures/latest?contract=${encodeURIComponent(code)}`, requireApiKey_());
-      const value = validateFutureContract_(extractDataArray_(body, 'contracts', 'futures contracts')[0], 'Futures contract').price;
+      const body = requestJson_(`/futures/${family}`, requireApiKey_());
+      const contracts = extractFuturesContracts_(body, 'futures contracts');
+      const front = contracts.find((item) => item.is_front_month === true) || contracts[0];
+      const value = validateFutureContract_(front, 'Futures contract').price;
       putCachedValue_(cacheKey, value, CACHE_TTL_SECONDS.futures, 'document');
       return value;
     });
@@ -1784,13 +1887,13 @@ function FUTURES_PRICE(contract) {
 /** @customfunction */
 function FUTURES_CURVE(contract) {
   try {
-    const code = normalizeCode_(contract, 'Contract code');
-    const cacheKey = `futures_curve_${code}`;
+    const family = resolveFuturesFamily_(contract);
+    const cacheKey = `futures_curve_${family}`;
     const cached = getCachedValue_(cacheKey, CACHE_TTL_SECONDS.futures, 'document');
     if (cached) return cached;
     return withCacheMissLock_(cacheKey, CACHE_TTL_SECONDS.futures, () => {
-      const body = requestJson_(`/futures/curve?contract=${encodeURIComponent(code)}`, requireApiKey_());
-      const contracts = extractDataArray_(body, 'contracts', 'futures contracts').map((record) => validateFutureContract_(record, 'Futures contract'));
+      const body = requestJson_(`/futures/${family}/curve`, requireApiKey_());
+      const contracts = extractFuturesContracts_(body, 'futures curve contracts').map((record) => validateFutureContract_(record, 'Futures contract'));
       const result = [['Month', 'Price', 'Change']].concat(
         contracts.map((record) => [record.month, record.price, record.change])
       );
